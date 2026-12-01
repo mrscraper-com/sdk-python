@@ -52,6 +52,7 @@ async def test_status_preserves_authentication_and_http_errors(status, exception
 
 async def test_status_validates_missing_token(monkeypatch):
     monkeypatch.delenv("MRSCRAPER_API_TOKEN", raising=False)
+    monkeypatch.delenv("MRSCRAPER_API_KEY", raising=False)
     with pytest.raises(AuthenticationError):
         await MrScraper().status()
 

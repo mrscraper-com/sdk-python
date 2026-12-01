@@ -4,28 +4,36 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Any, Literal, Union
+from typing import Any
 from urllib.parse import urlencode, urlparse
 
 import httpx
 
 from .exceptions import APIError, AuthenticationError, NetworkError
 
-_FETCH_BASE_URL = "https://api.mrscraper.com"
+# The "/" path is part of the URL that is sent and measured, as in the CLI.
+_FETCH_BASE_URL = "https://api.mrscraper.com/"
 _ACCOUNT_URL = "https://api.app.mrscraper.com/api/v1/subscription-accounts"
 
 DEFAULT_JSON_PROMPT = "Extract all data as complete as possible."
-#: Scrape HTML screenshot: False for none, "full", "top", or "WIDTHxHEIGHT[-ZOOM]".
-ScreenshotCapture = Union[Literal[False], str]
 
 _MAX_TIMEOUT = 330
 _MAX_SELECTOR_LENGTH = 500
 # Seven days, the oldest cached result the Scraper API serves.
 _MAX_CACHE_AGE_MS = 604_800_000
+# The Scraper API ignores a token cap of 0 or less, so the smallest cap is 1.
+_MIN_TOKEN_CAP = 1
 # The Scraper API refuses request URLs over about 8 KB with 414.
 _MAX_GET_URL_LENGTH = 8000
 _TRANSPORT_GRACE_SECONDS = 30
 _BRAND_AND_SEARCH_TIMEOUT = 120
+# Query values redacted from error messages: the API token and the cookies sent
+# to the target site.
+_SECRET_QUERY_PARAMS = ("token", "cookies")
+# A secret query value after "?" or "&", wherever it appears in a message.
+_SECRET_QUERY_VALUE = re.compile(
+    r"([?&](?:" + "|".join(map(re.escape, _SECRET_QUERY_PARAMS)) + r")=)[^&\s'\"\\]+"
+)
 _SCREENSHOT_VIEWPORT = re.compile(r"([0-9]{3,4})x([0-9]{3,4})(?:-([0-9]{2,3}))?")
 _SCREENSHOT_AREA_HINT = (
     "WIDTHxHEIGHT from 100 to 3840 pixels with an optional -ZOOM from 25 to 300, "
@@ -40,9 +48,9 @@ class MrScraper:
     All methods are coroutines and must be awaited.
 
     Args:
-        token: Your MrScraper API token. If not provided, the client will
-            automatically read from the ``MRSCRAPER_API_TOKEN`` environment variable.
-            Get yours at https://app.mrscraper.com.
+        token: API key used to authenticate the request. If not provided, the
+            client reads the ``MRSCRAPER_API_TOKEN`` environment variable, then
+            ``MRSCRAPER_API_KEY``. Get yours at https://app.mrscraper.com.
         http_client: Optional custom ``httpx.AsyncClient`` instance.  If not
             provided a new one is created per request.
 
@@ -120,6 +128,13 @@ class MrScraper:
                 )
                 response.raise_for_status()
                 return self._parse(response)
+            except httpx.InvalidURL:
+                # httpx refuses some URLs before sending, such as one over its
+                # length limit after a very long cookies value. Its error is not
+                # chained, and this message names neither the URL nor its values.
+                raise ValueError(
+                    "request URL is invalid or too long; shorten long values such as url or cookies"
+                ) from None
             except httpx.HTTPStatusError as exc:
                 self._raise_for_status(exc)
                 raise  # unreachable; satisfies type checker
@@ -158,25 +173,40 @@ class MrScraper:
 
     @staticmethod
     def _safe_http_error(exc: httpx.HTTPError) -> str:
+        """Return the error message with ``token`` and ``cookies`` query values redacted.
+
+        Redacts the request URL, then any other ``token`` or ``cookies`` value that
+        follows ``?`` or ``&`` in the message, such as one in a redirect location
+        or a quoted path and query. The chained httpx error gets the same message.
+        Values in other forms, such as decoded text, are not detected.
+        """
         message = str(exc)
+        safe_message = message
         try:
             request = exc.request
         except RuntimeError:
-            return message
-        if "token" in request.url.params:
-            safe_url = request.url.copy_set_param("token", "[REDACTED]")
-            return message.replace(str(request.url), str(safe_url))
-        return message
+            pass
+        else:
+            safe_url = request.url
+            for name in _SECRET_QUERY_PARAMS:
+                if name in safe_url.params:
+                    safe_url = safe_url.copy_set_param(name, "[REDACTED]")
+            safe_message = message.replace(str(request.url), str(safe_url))
+        safe_message = _SECRET_QUERY_VALUE.sub(r"\1[REDACTED]", safe_message)
+        if safe_message != message:
+            exc.args = (safe_message,)
+        return safe_message
 
     @staticmethod
     def _raise_for_status(exc: httpx.HTTPStatusError) -> None:
+        message = MrScraper._safe_http_error(exc)
         status_code = exc.response.status_code
         if status_code == 401:
             raise AuthenticationError(
                 "Unauthorized or invalid token. "
                 "Please go to https://app.mrscraper.com to get your token."
             ) from exc
-        raise APIError(MrScraper._safe_http_error(exc), status_code=status_code) from exc
+        raise APIError(message, status_code=status_code) from exc
 
     async def status(self) -> dict[str, Any]:
         """Return the raw account status API response without summarizing, redacting body fields, or adding calculated fields.
@@ -278,13 +308,6 @@ class MrScraper:
         return 100 <= width <= 3840 and 100 <= height <= 3840 and 25 <= zoom <= 300
 
     @classmethod
-    def _screenshot_capture(cls, value: ScreenshotCapture) -> ScreenshotCapture:
-        """Accept False or a screenshot area for Scrape HTML."""
-        if value is False or cls._is_screenshot_area(value):
-            return value
-        raise ValueError(f"screenshot must be False, full, top, or {_SCREENSHOT_AREA_HINT}")
-
-    @classmethod
     def _screenshot_area(cls, value: str) -> str:
         """Accept a screenshot area for Get screenshot."""
         if cls._is_screenshot_area(value):
@@ -308,9 +331,14 @@ class MrScraper:
             fields["warmStart"] = cls._boolean("warm_start", values["warm_start"])
             fields["blockResources"] = cls._boolean("block_resources", values["block_resources"])
         fields["waitForSelector"] = cls._selector(values["wait_for_selector"])
+        if loading and fields["waitForSelector"] is not None:
+            # A selector needs a rendered page, so waitForSelector forces
+            # browserRendering=true, even when False was selected.
+            fields["browserRendering"] = True
         fields["geoCode"] = cls._optional_country("geo_code", values["geo_code"])
         # Results are always saved to the dashboard; saveResult is not an option.
         fields["saveResult"] = True
+        fields["tokenCap"] = cls._optional_integer("token_cap", values["token_cap"], _MIN_TOKEN_CAP)
         fields["maxAge"] = cls._integer("max_age", values["max_age"], 0, _MAX_CACHE_AGE_MS)
         fields["maxRetries"] = cls._optional_integer("max_retries", values["max_retries"], 0)
         return fields
@@ -339,32 +367,44 @@ class MrScraper:
         geo_code: str | None = None,
         max_age: int = 0,
         max_retries: int | None = None,
-        screenshot: ScreenshotCapture = False,
+        screenshot: bool = False,
+        token_cap: int | None = None,
+        cookies: str | None = None,
     ) -> dict[str, Any]:
         """Retrieve the raw HTML of a page. Browser rendering is optional.
 
         Args:
             url: Absolute HTTP or HTTPS URL of the page to process.
-            browser_rendering: Whether to load the page in a browser: true always does and false never does. Omit it to load the page without a browser first and switch to a browser automatically if the request is blocked.
-            timeout: Maximum seconds to wait for the scrape, from 1 to 330. The HTTP request allows 30 additional seconds.
-            warm_start: Whether to open the site's home page first to warm the session before loading the target URL.
-            block_resources: Whether to block images, fonts, and stylesheets while loading the page.
-            wait_for_selector: CSS selector or text to wait for on the page before returning the result, up to 500 characters.
+            browser_rendering: Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. waitForSelector forces true.
+            timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+            warm_start: Warm up session before going directly to the target URL.
+            block_resources: Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
+            wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
-            max_age: Return a cached result of the same request when it is newer than the selected age. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
-            screenshot: Screenshot to capture with the HTML: false for none, full for the entire page, top for the first viewport, or a WIDTHxHEIGHT viewport from 100 to 3840 pixels with an optional -ZOOM percent from 25 to 300, such as 1280x800 or 1920x1080-75. Setting a screenshot also sends browserRendering=true.
+            max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
+            screenshot: Capture a screenshot too (forces browser rendering). Set to true to include a screenshot, or false (default) for none.
+            token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
+            cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
 
         Returns:
             A response envelope containing status_code, data, and headers.
         """
         page = self._url(url)
         fields = self._page_fields(locals(), loading=True)
-        capture = self._screenshot_capture(screenshot)
-        if capture is not False:
-            # A screenshot needs a rendered page, so it always sends browserRendering=true.
+        capture = self._boolean("screenshot", screenshot)
+        if capture:
+            # A screenshot needs a rendered page, so screenshot=True also sends
+            # browserRendering=true.
             fields["browserRendering"] = True
-        params = {"url": page, "html": True, "markdown": False, **fields, "screenshot": capture}
+        params = {
+            "url": page,
+            "html": True,
+            "markdown": False,
+            **fields,
+            "screenshot": capture,
+            "cookies": self._optional_text("cookies", cookies),
+        }
         return await self._page_request(params)
 
     async def scrape_markdown(
@@ -379,19 +419,23 @@ class MrScraper:
         geo_code: str | None = None,
         max_age: int = 0,
         max_retries: int | None = None,
+        token_cap: int | None = None,
+        cookies: str | None = None,
     ) -> dict[str, Any]:
         """Retrieve a page as clean Markdown. Browser rendering is optional.
 
         Args:
             url: Absolute HTTP or HTTPS URL of the page to process.
-            browser_rendering: Whether to load the page in a browser: true always does and false never does. Omit it to load the page without a browser first and switch to a browser automatically if the request is blocked.
-            timeout: Maximum seconds to wait for the scrape, from 1 to 330. The HTTP request allows 30 additional seconds.
-            warm_start: Whether to open the site's home page first to warm the session before loading the target URL.
-            block_resources: Whether to block images, fonts, and stylesheets while loading the page.
-            wait_for_selector: CSS selector or text to wait for on the page before returning the result, up to 500 characters.
+            browser_rendering: Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. waitForSelector forces true.
+            timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+            warm_start: Warm up session before going directly to the target URL.
+            block_resources: Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
+            wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
-            max_age: Return a cached result of the same request when it is newer than the selected age. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
+            token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
+            cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
 
         Returns:
             A response envelope containing status_code, data, and headers.
@@ -402,6 +446,7 @@ class MrScraper:
             "html": False,
             "screenshot": False,
             **self._page_fields(locals(), loading=True),
+            "cookies": self._optional_text("cookies", cookies),
         }
         return await self._page_request(params)
 
@@ -415,17 +460,21 @@ class MrScraper:
         geo_code: str | None = None,
         max_age: int = 0,
         max_retries: int | None = None,
+        token_cap: int | None = None,
+        cookies: str | None = None,
     ) -> dict[str, Any]:
         """Capture a base64 PNG screenshot of the full page, the first viewport, or a custom viewport. Browser rendering is always enabled.
 
         Args:
             url: Absolute HTTP or HTTPS URL of the page to process.
-            screenshot: Screenshot area to capture: full for the entire scroll height, top for the first viewport, or a WIDTHxHEIGHT viewport from 100 to 3840 pixels with an optional -ZOOM percent from 25 to 300, such as 1280x800 or 1920x1080-75.
-            timeout: Maximum seconds to wait for the scrape, from 1 to 330. The HTTP request allows 30 additional seconds.
-            wait_for_selector: CSS selector or text to wait for on the page before returning the result, up to 500 characters.
+            screenshot: full (default) captures the entire scroll height, top captures the first viewport, or a custom size WIDTHxHEIGHT with optional -ZOOM, e.g. 1280x800 or 1920x1080-75. Width/height 100 to 3840, zoom 25 to 300.
+            timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+            wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
-            max_age: Return a cached result of the same request when it is newer than the selected age. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
+            token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
+            cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
 
         Returns:
             A response envelope containing status_code, data, and headers.
@@ -438,6 +487,7 @@ class MrScraper:
             "markdown": False,
             "browserRendering": True,
             **self._page_fields(locals(), loading=False),
+            "cookies": self._optional_text("cookies", cookies),
         }
         return await self._page_request(params)
 
@@ -456,22 +506,24 @@ class MrScraper:
         max_age: int = 0,
         max_retries: int | None = None,
         screenshot: bool = False,
+        token_cap: int | None = None,
     ) -> dict[str, Any]:
-        """Extract structured JSON from a page using a natural-language prompt. Append Json Schema: and a JSON schema to shape the output.
+        """Extract structured JSON from a page using a natural-language prompt.
 
         Args:
             url: Absolute HTTP or HTTPS URL of the page to process.
-            prompt: Instructions describing the data to extract. Append Json Schema: and a JSON schema to shape the output.
+            prompt: Describe the data shape you want back (e.g. fields like title, price, rating). This prompt only parses the scraped content. It cannot instruct the scraper flow itself.
             html: Whether to include the page HTML in the response.
-            browser_rendering: Whether to load the page in a browser: true always does and false never does. Omit it to load the page without a browser first and switch to a browser automatically if the request is blocked.
-            timeout: Maximum seconds to wait for the scrape, from 1 to 330. The HTTP request allows 30 additional seconds.
-            warm_start: Whether to open the site's home page first to warm the session before loading the target URL.
-            block_resources: Whether to block images, fonts, and stylesheets while loading the page.
-            wait_for_selector: CSS selector or text to wait for on the page before returning the result, up to 500 characters.
+            browser_rendering: Whether to load the page in a browser: true enables it, false disables it unless required. Omit to try without a browser first and switch automatically if blocked. waitForSelector forces true.
+            timeout: Maximum seconds to wait for the page to fully load before the request times out. Increase for slow or complex pages.
+            warm_start: Warm up session before going directly to the target URL.
+            block_resources: Block images, fonts, and stylesheets from loading. Speeds up scraping and reduces bandwidth usage.
+            wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
-            max_age: Return a cached result of the same request when it is newer than the selected age. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
             screenshot: Whether to include a base64 screenshot in the response.
+            token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
 
         Returns:
             A response envelope containing status_code, data, and headers.
@@ -489,6 +541,8 @@ class MrScraper:
             }
         )
         transport_timeout = params["timeout"] + _TRANSPORT_GRACE_SECONDS
+        # Like the CLI, measure the whole GET URL: https://api.mrscraper.com/? and
+        # the encoded query.
         endpoint = self._endpoint(params)
         if len(endpoint) <= _MAX_GET_URL_LENGTH:
             return await self._request("GET", endpoint, timeout=transport_timeout)
