@@ -382,7 +382,7 @@ class MrScraper:
             wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
             max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
             screenshot: Capture a screenshot too (forces browser rendering). Set to true to include a screenshot, or false (default) for none.
             token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
             cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
@@ -433,7 +433,7 @@ class MrScraper:
             wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
             max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
             token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
             cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
 
@@ -472,7 +472,7 @@ class MrScraper:
             wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
             max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
             token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
             cookies: Cookies to send to the target site, as name=value pairs separated by semicolons (URL-encoded), for pages behind a login session. The gateway sends them as the Cookie header and never forwards the parameter itself. A standard Cookie request header works too; this parameter wins when both are sent. Requests with cookies skip the result cache.
 
@@ -521,7 +521,7 @@ class MrScraper:
             wait_for_selector: Pause until a specific CSS selector or text appears on the page. Useful for content that loads asynchronously after the initial page load. Requires a rendered page. Setting this parameter automatically forces browserRendering to true.
             geo_code: Two-letter country code to load the page from, sent in lowercase.
             max_age: Return a cached result of the same request when it is newer than the selected age. Set to 0 to always fetch fresh results. A cached result costs the same tokens as the original scrape.
-            max_retries: Maximum number of retries, as a nonnegative integer. Omit this parameter for no limit.
+            max_retries: Maximum number of retries, as a non-negative integer. Omit this parameter for no limit.
             screenshot: Whether to include a base64 screenshot in the response.
             token_cap: Maximum total tokens the scrape and its retries can use. Automatic retries are bounded by this cap, so the total tokens for a single run stay at or below the value you set. Omit for no limit.
 
