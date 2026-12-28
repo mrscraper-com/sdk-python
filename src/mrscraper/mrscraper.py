@@ -580,7 +580,7 @@ class MrScraper:
         country: str | None = None,
         num_results: int = 10,
     ) -> dict[str, Any]:
-        """Search the web and return ranked results with titles, URLs, descriptions, and sources.
+        """Search the web and return titles, URLs, descriptions, and sources.
 
         Args:
             query: Search query text, trimmed before sending, containing 1 to 1000 characters.

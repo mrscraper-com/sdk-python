@@ -259,7 +259,7 @@ Extraction results are in the API body's data field and follow the requested sch
 
 ## Web search
 
-Search the web and return ranked results with titles, URLs, descriptions, and sources.
+Search the web and return titles, URLs, descriptions, and sources.
 
 | Parameter     | HTTP field   | Type | Default          | Description                                                                                       |
 | ------------- | ------------ | ---- | ---------------- | ------------------------------------------------------------------------------------------------- |
